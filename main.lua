@@ -7158,7 +7158,7 @@ Command.Add({
 
 Command.Add({
 	Aliases = { "vehiclespeed", "vspeed", "vsp" },
-	Description = "Boosts your vehicle only while accelerating forward",
+	Description = "Boosts vehicle acceleration and braking while controls are held",
 	Arguments = {
 		{ Name = "Amount", Type = "Number" },
 	},
@@ -7188,24 +7188,27 @@ Command.Add({
 
 			local Input = Services.Input
 			local Keys = Enum.KeyCode
-			if Input:GetFocusedTextBox() or Input:IsKeyDown(Keys.S) or Input:IsKeyDown(Keys.Down) then
+			if Input:GetFocusedTextBox() then
 				return
 			end
 
-			local Throttle = NativeSeat and SeatPart.ThrottleFloat or 0
-			if Throttle < 0 then
-				return
+			local NativeThrottle = NativeSeat and SeatPart.ThrottleFloat or 0
+			local Throttle = math.max(NativeThrottle, 0)
+			local Brake = math.max(-NativeThrottle, 0)
+
+			if Input:IsKeyDown(Keys.S) or Input:IsKeyDown(Keys.Down) then
+				Brake = 1
 			end
 			if Throttle == 0 and (Input:IsKeyDown(Keys.W) or Input:IsKeyDown(Keys.Z) or Input:IsKeyDown(Keys.Up)) then
 				Throttle = 1
 			end
 
-			-- Poll actual trigger positions so releasing R2 stops the custom boost.
+			-- A-Chassis can use independent accelerator and brake triggers.
 			if Input.GamepadEnabled then
 				for _, Gamepad in ipairs(Input:GetConnectedGamepads()) do
 					for _, State in ipairs(Input:GetGamepadState(Gamepad)) do
 						if State.KeyCode == Keys.ButtonL2 and State.Position.Z > 0.05 then
-							return
+							Brake = math.max(Brake, State.Position.Z)
 						elseif State.KeyCode == Keys.ButtonR2 and State.Position.Z > 0.05 then
 							Throttle = math.max(Throttle, State.Position.Z)
 						end
@@ -7213,11 +7216,26 @@ Command.Add({
 				end
 			end
 
+			local Forward = SeatPart.CFrame.LookVector
+			-- Braking takes priority and only removes existing forward momentum.
+			-- Cap the impulse so the extra brake cannot push the vehicle into reverse.
+			if Brake > 0 then
+				local ForwardSpeed = SeatPart.AssemblyLinearVelocity:Dot(Forward)
+				local Mass = SeatPart.AssemblyMass
+				if ForwardSpeed > 0 and Mass > 0 and Mass < math.huge then
+					local BrakeImpulse = math.min(math.abs(n) * math.min(Brake, 1), ForwardSpeed * Mass)
+					if BrakeImpulse > 0 then
+						SeatPart:ApplyImpulse(Forward * -BrakeImpulse)
+					end
+				end
+				return
+			end
+
 			if Throttle > 0 then
-				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (n * math.min(Throttle, 1)))
+				SeatPart:ApplyImpulse(Forward * (n * math.min(Throttle, 1)))
 			end
 		end)
-		return "Vehicle speed", "Boost enabled (" .. tostring(n) .. "). Hold W, Z, Up or R2 to accelerate."
+		return "Vehicle speed", "Boost enabled (" .. tostring(n) .. "). Accelerate with W/Z/Up/R2; brake with S/Down/L2."
 	end,
 })
 
