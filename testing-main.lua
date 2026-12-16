@@ -6522,36 +6522,77 @@ Command.Add({
 
 
 Command.Add({
-	Aliases = { "vehiclespeed", "vspeed" },
+	Aliases = { "vehiclespeed", "vspeed", "vsp" },
 	Description = "Boosts your vehicle only while accelerating forward",
 	Arguments = {
 		{ Name = "Speed", Type = "Number" }	
 	},
 	Plugin = false,
 	Task = function(Speed)	
-		local Amount = SetNumber(Speed, -math.huge, math.huge)
+		local Amount = (Speed == nil or Speed == "") and 100 or tonumber(Speed)
+		if not Amount or Amount ~= Amount or math.abs(Amount) == math.huge then
+			Utils.Notify("Error", "Vehicle speed", "Enter a finite boost amount, for example: vsp 1000", 5)
+			return
+		end
 
 		if VehicleSpeed then
 			VehicleSpeed = VehicleSpeed:Disconnect()
 		end
 
 		VehicleSpeed = Connect(Services.Run.Stepped, function()
-			local Hum = GetHumanoid(Local.Character)
-			local SeatPart = Hum and Hum.SeatPart
-			if not SeatPart or not SeatPart:IsA("VehicleSeat") or SeatPart.Occupant ~= Hum then
+			local Driver = GetHumanoid(Local.Character)
+			local SeatPart = Driver and Driver.SeatPart
+			if not SeatPart then
 				return
 			end
 
-			local Throttle = SeatPart.ThrottleFloat
+			-- A-Chassis can use its own input controls instead of VehicleSeat.ThrottleFloat.
+			local NativeSeat = SeatPart:IsA("VehicleSeat")
+			local SeatName = string.lower(SeatPart.Name):gsub("[%s_%-]", "")
+			if not NativeSeat and not (SeatPart:IsA("Seat") and (SeatName == "driveseat" or SeatName == "driverseat")) then
+				return
+			end
+			if SeatPart.Occupant and SeatPart.Occupant ~= Driver then
+				return
+			end
+
+			local Input = Services.Input
+			local Keys = Enum.KeyCode
+			if Input:GetFocusedTextBox() or Input:IsKeyDown(Keys.S) or Input:IsKeyDown(Keys.Down) then
+				return
+			end
+
+			local Throttle = NativeSeat and SeatPart.ThrottleFloat or 0
+			if Throttle < 0 then
+				return
+			end
+			if Throttle == 0 and (Input:IsKeyDown(Keys.W) or Input:IsKeyDown(Keys.Z) or Input:IsKeyDown(Keys.Up)) then
+				Throttle = 1
+			end
+
+			-- Poll actual trigger positions so releasing R2 stops the custom boost.
+			if Input.GamepadEnabled then
+				for _, Gamepad in ipairs(Input:GetConnectedGamepads()) do
+					for _, State in ipairs(Input:GetGamepadState(Gamepad)) do
+						if State.KeyCode == Keys.ButtonL2 and State.Position.Z > 0.05 then
+							return
+						elseif State.KeyCode == Keys.ButtonR2 and State.Position.Z > 0.05 then
+							Throttle = math.max(Throttle, State.Position.Z)
+						end
+					end
+				end
+			end
+
 			if Throttle > 0 then
-				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (Amount * Throttle))
+				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (Amount * math.min(Throttle, 1)))
 			end
 		end)
+		Utils.Notify("Success", "Vehicle speed", "Boost enabled (" .. tostring(Amount) .. "). Hold W, Z, Up or R2 to accelerate.", 5)
 	end,
 })
 
 Command.Add({
-	Aliases = { "unvehiclespeed", "unvspeed" },
+	Aliases = { "unvehiclespeed", "unvspeed", "unvsp" },
 	Description = "Stops the vehicle speed command",
 	Arguments = {},
 	Plugin = false,

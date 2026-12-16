@@ -7163,21 +7163,61 @@ Command.Add({
 		{ Name = "Amount", Type = "Number" },
 	},
 	Task = function(Amount)
-		local n = SetNumber(Amount)
+		local n = (Amount == nil or Amount == "") and 100 or tonumber(Amount)
+		if not n or n ~= n or math.abs(n) == math.huge then
+			return "Vehicle speed", "Enter a finite boost amount, for example: vsp 1000"
+		end
 
 		VehicleSpeed = (VehicleSpeed and VehicleSpeed:Disconnect())
 		VehicleSpeed = Connect(Services.Run.Stepped, function()
 			local Driver = GetHumanoid(LocalPlayer)
 			local SeatPart = Driver and Driver.SeatPart
-			if not SeatPart or not SeatPart:IsA("VehicleSeat") or SeatPart.Occupant ~= Driver then
+			if not SeatPart then
 				return
 			end
 
-			local Throttle = SeatPart.ThrottleFloat
+			-- A-Chassis can use its own input controls instead of VehicleSeat.ThrottleFloat.
+			local NativeSeat = SeatPart:IsA("VehicleSeat")
+			local SeatName = string.lower(SeatPart.Name):gsub("[%s_%-]", "")
+			if not NativeSeat and not (SeatPart:IsA("Seat") and (SeatName == "driveseat" or SeatName == "driverseat")) then
+				return
+			end
+			if SeatPart.Occupant and SeatPart.Occupant ~= Driver then
+				return
+			end
+
+			local Input = Services.Input
+			local Keys = Enum.KeyCode
+			if Input:GetFocusedTextBox() or Input:IsKeyDown(Keys.S) or Input:IsKeyDown(Keys.Down) then
+				return
+			end
+
+			local Throttle = NativeSeat and SeatPart.ThrottleFloat or 0
+			if Throttle < 0 then
+				return
+			end
+			if Throttle == 0 and (Input:IsKeyDown(Keys.W) or Input:IsKeyDown(Keys.Z) or Input:IsKeyDown(Keys.Up)) then
+				Throttle = 1
+			end
+
+			-- Poll actual trigger positions so releasing R2 stops the custom boost.
+			if Input.GamepadEnabled then
+				for _, Gamepad in ipairs(Input:GetConnectedGamepads()) do
+					for _, State in ipairs(Input:GetGamepadState(Gamepad)) do
+						if State.KeyCode == Keys.ButtonL2 and State.Position.Z > 0.05 then
+							return
+						elseif State.KeyCode == Keys.ButtonR2 and State.Position.Z > 0.05 then
+							Throttle = math.max(Throttle, State.Position.Z)
+						end
+					end
+				end
+			end
+
 			if Throttle > 0 then
-				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (n * Throttle))
+				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (n * math.min(Throttle, 1)))
 			end
 		end)
+		return "Vehicle speed", "Boost enabled (" .. tostring(n) .. "). Hold W, Z, Up or R2 to accelerate."
 	end,
 })
 
