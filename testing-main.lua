@@ -6523,23 +6523,32 @@ Command.Add({
 
 Command.Add({
 	Aliases = { "vehiclespeed", "vspeed", "vsp" },
-	Description = "Boosts vehicle acceleration and braking while controls are held",
+	Description = "Boosts acceleration and braking with adjustable road grip",
 	Arguments = {
-		{ Name = "Speed", Type = "Number" }	
+		{ Name = "Speed", Type = "Number" },
+		{ Name = "Grip (0-100)", Type = "Number" },
 	},
 	Plugin = false,
-	Task = function(Speed)	
+	Task = function(Speed, Grip)	
 		local Amount = (Speed == nil or Speed == "") and 100 or tonumber(Speed)
 		if not Amount or Amount ~= Amount or math.abs(Amount) == math.huge then
 			Utils.Notify("Error", "Vehicle speed", "Enter a finite boost amount, for example: vsp 1000", 5)
 			return
 		end
 
+		local GripPercent = (Grip == nil or Grip == "") and 90 or tonumber(Grip)
+		if not GripPercent or GripPercent ~= GripPercent or GripPercent < 0 or GripPercent > 100 then
+			Utils.Notify("Error", "Vehicle speed", "Enter a grip level from 0 to 100, for example: vsp 1000,90", 5)
+			return
+		end
+		local GripStrength = GripPercent / 100
+		local GripSeat, GripDriver, GripRayParams
+
 		if VehicleSpeed then
 			VehicleSpeed = VehicleSpeed:Disconnect()
 		end
 
-		VehicleSpeed = Connect(Services.Run.Stepped, function()
+		VehicleSpeed = Connect(Services.Run.Stepped, function(_, DeltaTime)
 			local Driver = GetHumanoid(Local.Character)
 			local SeatPart = Driver and Driver.SeatPart
 			if not SeatPart then
@@ -6587,6 +6596,47 @@ Command.Add({
 			end
 
 			local Forward = SeatPart.CFrame.LookVector
+			-- Road grip only acts near a drivable surface, never adds forward speed,
+			-- and preserves yaw (steering rotation).
+			if GripStrength > 0 then
+				local Mass = SeatPart.AssemblyMass
+				local Velocity = SeatPart.AssemblyLinearVelocity
+				if Mass > 0 and Mass < math.huge and Velocity.Magnitude > 2 then
+					if GripSeat ~= SeatPart or GripDriver ~= Driver then
+						GripSeat, GripDriver = SeatPart, Driver
+						GripRayParams = RaycastParams.new()
+						GripRayParams.FilterType = Enum.RaycastFilterType.Exclude
+						GripRayParams.FilterDescendantsInstances = { SeatPart:FindFirstAncestorOfClass("Model") or SeatPart, Driver.Parent }
+						GripRayParams.IgnoreWater = true
+						GripRayParams.RespectCanCollide = true
+					end
+
+					local Ground = workspace:Raycast(SeatPart.Position, Vector3.new(0, -8, 0), GripRayParams)
+					if Ground and Ground.Normal.Y > 0.35 and SeatPart.CFrame.UpVector:Dot(Ground.Normal) > 0.55 then
+						local Normal = Ground.Normal
+						local GroundForward = Forward - Normal * Forward:Dot(Normal)
+						local dt = math.max(0, math.min(DeltaTime or (1 / 60), 0.05))
+						if GroundForward.Magnitude > 0.1 and dt > 0 then
+							local Right = GroundForward.Unit:Cross(Normal).Unit
+							local SideSpeed = Velocity:Dot(Right)
+							local Correction = -SideSpeed * (1 - math.exp(-24 * GripStrength * dt))
+							local MaxCorrection = 250 * GripStrength * dt
+							Correction = math.max(-MaxCorrection, math.min(MaxCorrection, Correction))
+							if math.abs(Correction) > 0.0001 then
+								SeatPart:ApplyImpulse(Right * (Mass * Correction))
+							end
+
+							-- Reduce roll and pitch oscillation without restricting steering yaw.
+							local Spin = SeatPart.AssemblyAngularVelocity
+							local Yaw = Normal * Spin:Dot(Normal)
+							local Tilt = Spin - Yaw
+							if Tilt.Magnitude > 0.01 then
+								SeatPart.AssemblyAngularVelocity = Yaw + Tilt * math.exp(-6 * GripStrength * dt)
+							end
+						end
+					end
+				end
+			end
 			-- Braking takes priority and only removes existing forward momentum.
 			-- Cap the impulse so the extra brake cannot push the vehicle into reverse.
 			if Brake > 0 then
@@ -6605,7 +6655,7 @@ Command.Add({
 				SeatPart:ApplyImpulse(Forward * (Amount * math.min(Throttle, 1)))
 			end
 		end)
-		Utils.Notify("Success", "Vehicle speed", "Boost enabled (" .. tostring(Amount) .. "). Accelerate with W/Z/Up/R2; brake with S/Down/L2.", 5)
+		Utils.Notify("Success", "Vehicle speed", "Boost " .. tostring(Amount) .. " | Road grip " .. tostring(GripPercent) .. "%. Accelerate with W/Z/Up/R2; brake with S/Down/L2.", 5)
 	end,
 })
 
