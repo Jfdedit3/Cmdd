@@ -7158,7 +7158,7 @@ Command.Add({
 
 Command.Add({
 	Aliases = { "vehiclespeed", "vspeed", "vsp" },
-	Description = "Adjust your car's speed",
+	Description = "Boosts your vehicle only while accelerating forward",
 	Arguments = {
 		{ Name = "Amount", Type = "Number" },
 	},
@@ -7167,10 +7167,15 @@ Command.Add({
 
 		VehicleSpeed = (VehicleSpeed and VehicleSpeed:Disconnect())
 		VehicleSpeed = Connect(Services.Run.Stepped, function()
-			local SeatPart = Humanoid.SeatPart
+			local Driver = GetHumanoid(LocalPlayer)
+			local SeatPart = Driver and Driver.SeatPart
+			if not SeatPart or not SeatPart:IsA("VehicleSeat") or SeatPart.Occupant ~= Driver then
+				return
+			end
 
-			if SeatPart then
-				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * Vector3.new(n, n, n))
+			local Throttle = SeatPart.ThrottleFloat
+			if Throttle > 0 then
+				SeatPart:ApplyImpulse(SeatPart.CFrame.LookVector * (n * Throttle))
 			end
 		end)
 	end,
