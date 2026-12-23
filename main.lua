@@ -7175,6 +7175,7 @@ Command.Add({
 		end
 		local GripStrength = GripPercent / 100
 		local GripSeat, GripDriver, GripRayParams
+		local GroundNormal, GroundTime
 
 		VehicleSpeed = (VehicleSpeed and VehicleSpeed:Disconnect())
 		VehicleSpeed = Connect(Services.Run.Stepped, function(_, DeltaTime)
@@ -7196,9 +7197,8 @@ Command.Add({
 
 			local Input = Services.Input
 			local Keys = Enum.KeyCode
-			if Input:GetFocusedTextBox() then
-				return
-			end
+			-- Typing cancels the boost, but stability must stay active at speed.
+			local Typing = Input:GetFocusedTextBox() ~= nil
 
 			local NativeThrottle = NativeSeat and SeatPart.ThrottleFloat or 0
 			local Throttle = math.max(NativeThrottle, 0)
@@ -7224,7 +7224,12 @@ Command.Add({
 				end
 			end
 
+			if Typing then
+				Throttle, Brake = 0, 0
+			end
+
 			local Forward = SeatPart.CFrame.LookVector
+			local BoostDirection = Forward
 			-- Road grip only acts near a drivable surface, never adds forward speed,
 			-- and preserves yaw (steering rotation).
 			if GripStrength > 0 then
@@ -7233,6 +7238,7 @@ Command.Add({
 				if Mass > 0 and Mass < math.huge and Velocity.Magnitude > 2 then
 					if GripSeat ~= SeatPart or GripDriver ~= Driver then
 						GripSeat, GripDriver = SeatPart, Driver
+						GroundNormal, GroundTime = nil, nil
 						GripRayParams = RaycastParams.new()
 						GripRayParams.FilterType = Enum.RaycastFilterType.Exclude
 						GripRayParams.FilterDescendantsInstances = { SeatPart:FindFirstAncestorOfClass("Model") or SeatPart, Driver.Parent }
@@ -7240,27 +7246,67 @@ Command.Add({
 						GripRayParams.RespectCanCollide = true
 					end
 
-					local Ground = workspace:Raycast(SeatPart.Position, Vector3.new(0, -8, 0), GripRayParams)
-					if Ground and Ground.Normal.Y > 0.35 and SeatPart.CFrame.UpVector:Dot(Ground.Normal) > 0.55 then
-						local Normal = Ground.Normal
+					-- 0 below 150 studs/s, 1 from 450 studs/s (roughly 450-500 km/h).
+					local HighSpeed = math.max(0, math.min((Velocity.Magnitude - 150) / 300, 1))
+					local dt = math.max(0, math.min(DeltaTime or (1 / 60), 0.05))
+					local Up = SeatPart.CFrame.UpVector
+
+					local Ground = workspace:Raycast(SeatPart.Position, Vector3.new(0, -(8 + 6 * HighSpeed), 0), GripRayParams)
+					local Grounded = Ground and Ground.Normal.Y > 0.35 and Up:Dot(Ground.Normal) > 0.55
+					if Grounded then
+						GroundNormal, GroundTime = Ground.Normal, os.clock()
+					end
+
+					-- At high speed, stay stable through short hops over bumps and crests.
+					local Hopping = not Grounded
+						and HighSpeed > 0
+						and GroundTime
+						and os.clock() - GroundTime < 0.35
+						and Up:Dot(GroundNormal) > 0.55
+
+					if (Grounded or Hopping) and dt > 0 then
+						local Normal = GroundNormal
 						local GroundForward = Forward - Normal * Forward:Dot(Normal)
-						local dt = math.max(0, math.min(DeltaTime or (1 / 60), 0.05))
-						if GroundForward.Magnitude > 0.1 and dt > 0 then
-							local Right = GroundForward.Unit:Cross(Normal).Unit
-							local SideSpeed = Velocity:Dot(Right)
-							local Correction = -SideSpeed * (1 - math.exp(-24 * GripStrength * dt))
-							local MaxCorrection = 250 * GripStrength * dt
-							Correction = math.max(-MaxCorrection, math.min(MaxCorrection, Correction))
-							if math.abs(Correction) > 0.0001 then
-								SeatPart:ApplyImpulse(Right * (Mass * Correction))
+						if GroundForward.Magnitude > 0.1 then
+							-- Push along the road so a raised nose does not lift the vehicle.
+							BoostDirection = GroundForward.Unit
+
+							-- Turning needs more lateral grip as speed increases.
+							local SideAcceleration = (250 + 350 * HighSpeed) * GripStrength
+							if Grounded then
+								local Right = BoostDirection:Cross(Normal).Unit
+								local SideSpeed = Velocity:Dot(Right)
+								local Correction = -SideSpeed * (1 - math.exp(-24 * GripStrength * dt))
+								local MaxCorrection = SideAcceleration * dt
+								Correction = math.max(-MaxCorrection, math.min(MaxCorrection, Correction))
+								if math.abs(Correction) > 0.0001 then
+									SeatPart:ApplyImpulse(Right * (Mass * Correction))
+								end
 							end
 
-							-- Reduce roll and pitch oscillation without restricting steering yaw.
+							-- Downforce keeps the wheels loaded; it is stronger during a hop.
+							if HighSpeed > 0 then
+								local Downforce = workspace.Gravity * (Grounded and 0.6 or 1.2) * HighSpeed * GripStrength
+								SeatPart:ApplyImpulse(Normal * (-Mass * Downforce * dt))
+							end
+
+							-- Reduce roll and pitch oscillation.
 							local Spin = SeatPart.AssemblyAngularVelocity
-							local Yaw = Normal * Spin:Dot(Normal)
-							local Tilt = Spin - Yaw
-							if Tilt.Magnitude > 0.01 then
-								SeatPart.AssemblyAngularVelocity = Yaw + Tilt * math.exp(-6 * GripStrength * dt)
+							local YawSpeed = Spin:Dot(Normal)
+							local Tilt = Spin - Normal * YawSpeed
+							local NewTilt = Tilt * math.exp(-(6 + 6 * HighSpeed) * GripStrength * dt)
+
+							-- Ease yaw down to what the available grip can follow, so the
+							-- vehicle cannot spin out. Steering is unchanged at low speed.
+							local NewYaw = YawSpeed
+							if HighSpeed > 0 then
+								local MaxYaw = 0.7 * SideAcceleration / Velocity.Magnitude
+								local Limited = math.max(-MaxYaw, math.min(MaxYaw, YawSpeed))
+								NewYaw = Limited + (YawSpeed - Limited) * math.exp(-25 * HighSpeed * GripStrength * dt)
+							end
+
+							if Tilt.Magnitude > 0.01 or NewYaw ~= YawSpeed then
+								SeatPart.AssemblyAngularVelocity = Normal * NewYaw + NewTilt
 							end
 						end
 					end
@@ -7281,7 +7327,7 @@ Command.Add({
 			end
 
 			if Throttle > 0 then
-				SeatPart:ApplyImpulse(Forward * (n * math.min(Throttle, 1)))
+				SeatPart:ApplyImpulse(BoostDirection * (n * math.min(Throttle, 1)))
 			end
 		end)
 		return "Vehicle speed", "Boost " .. tostring(n) .. " | Road grip " .. tostring(GripPercent) .. "%. Accelerate with W/Z/Up/R2; brake with S/Down/L2."
