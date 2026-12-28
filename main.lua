@@ -250,7 +250,102 @@ if (not Character) or (not Humanoid) or (not Root) then
 end
 
 -- :: INSERT[UI] :: --
-local UI = (Services.Run:IsStudio() and script.Parent.Parent) or Services.Insert:LoadLocalAsset(Settings.CustomUI)
+local PublishedAssetId = function(Value)
+	local Text = tostring(Value or "")
+	local Id = Match(Text, "^rbxassetid://(%d+)$") or Match(Text, "^(%d+)$")
+	return Id and tonumber(Id) or nil
+end
+
+local LooksLikeCmdUI = function(Object)
+	return typeof(Object) == "Instance"
+		and Object:FindFirstChild("Assets")
+		and Object:FindFirstChild("Cmd")
+		and Object:FindFirstChild("Frame")
+end
+
+local UnwrapCmdUI = function(Object)
+	if LooksLikeCmdUI(Object) then
+		return Object
+	end
+
+	if typeof(Object) == "Instance" then
+		for _, Child in next, Object:GetChildren() do
+			if LooksLikeCmdUI(Child) then
+				return Child
+			end
+		end
+	end
+
+	return nil
+end
+
+local LoadPublishedUI = function(AssetRef)
+	local AssetId = PublishedAssetId(AssetRef)
+	if not AssetId then
+		error("Cmd UI must be a published rbxassetid. Local file paths are blocked.", 0)
+	end
+
+	local Url = Format("rbxassetid://%d", AssetId)
+	local Failures = {}
+
+	local TryLoad = function(Loader)
+		local Ok, Result = pcall(Loader)
+		if not Ok then
+			Insert(Failures, tostring(Result))
+			return nil
+		end
+
+		local UIObject = UnwrapCmdUI(Result)
+		if UIObject then
+			return UIObject
+		end
+
+		Insert(Failures, "loaded asset is missing Cmd UI objects")
+		return nil
+	end
+
+	if game.GetObjects then
+		local UIObject = TryLoad(function()
+			local Objects = game:GetObjects(Url)
+			return Objects and Objects[1]
+		end)
+		if UIObject then
+			return UIObject
+		end
+	end
+
+	local GlobalGetObjects
+	pcall(function()
+		GlobalGetObjects = getobjects
+	end)
+	if type(GlobalGetObjects) == "function" then
+		local UIObject = TryLoad(function()
+			local Objects = GlobalGetObjects(Url)
+			return Objects and Objects[1]
+		end)
+		if UIObject then
+			return UIObject
+		end
+	end
+
+	local LoadedFromInsert = TryLoad(function()
+		return Services.Insert:LoadAsset(AssetId)
+	end)
+	if LoadedFromInsert then
+		return LoadedFromInsert
+	end
+
+	local LoadedFromAssetService = TryLoad(function()
+		return Services.AssetService:LoadAssetAsync(AssetId)
+	end)
+	if LoadedFromAssetService then
+		return LoadedFromAssetService
+	end
+
+	error(Format("Failed to load Cmd UI %s (%s)", Url, Concat(Failures, " | ")), 0)
+end
+
+local UI = (Services.Run:IsStudio() and script.Parent.Parent) or LoadPublishedUI(Settings.CustomUI)
 
 local Assets = UI.Assets
 local Notification = UI.Frame

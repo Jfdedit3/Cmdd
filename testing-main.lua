@@ -132,10 +132,98 @@ end)
 -- UI [INSERT]
 local Screen = nil
 
+local PublishedAssetId = function(Value)
+	local Text = tostring(Value or "");
+	local Id = string.match(Text, "^rbxassetid://(%d+)$") or string.match(Text, "^(%d+)$");
+	return Id and tonumber(Id) or nil;
+end
+
+local LooksLikeCmdUI = function(Object)
+	return typeof(Object) == "Instance"
+		and Object:FindFirstChild("Command")
+		and Object:FindFirstChild("Library")
+		and Object:FindFirstChild("Open");
+end
+
+local UnwrapCmdUI = function(Object)
+	if LooksLikeCmdUI(Object) then
+		return Object;
+	end
+
+	if typeof(Object) == "Instance" then
+		for _, Child in next, Object:GetChildren() do
+			if LooksLikeCmdUI(Child) then
+				return Child;
+			end
+		end
+	end
+
+	return nil;
+end
+
+local LoadPublishedUI = function(AssetRef)
+	local AssetId = PublishedAssetId(AssetRef);
+	if not AssetId then
+		error("Cmd UI must be a published rbxassetid. Local file paths are blocked.", 0);
+	end
+
+	local Url = string.format("rbxassetid://%d", AssetId);
+	local Failures = {};
+
+	local TryLoad = function(Loader)
+		local Ok, Result = pcall(Loader);
+		if not Ok then
+			table.insert(Failures, tostring(Result));
+			return nil;
+		end
+
+		local UIObject = UnwrapCmdUI(Result);
+		if UIObject then
+			return UIObject;
+		end
+
+		table.insert(Failures, "loaded asset is missing Cmd UI objects");
+		return nil;
+	end
+
+	if game.GetObjects then
+		local UIObject = TryLoad(function()
+			local Objects = game:GetObjects(Url);
+			return Objects and Objects[1];
+		end)
+		if UIObject then
+			return UIObject;
+		end
+	end
+
+	local GlobalGetObjects;
+	pcall(function()
+		GlobalGetObjects = getobjects;
+	end)
+	if type(GlobalGetObjects) == "function" then
+		local UIObject = TryLoad(function()
+			local Objects = GlobalGetObjects(Url);
+			return Objects and Objects[1];
+		end)
+		if UIObject then
+			return UIObject;
+		end
+	end
+
+	local LoadedFromInsert = TryLoad(function()
+		return Services.InsertService:LoadAsset(AssetId);
+	end)
+	if LoadedFromInsert then
+		return LoadedFromInsert;
+	end
+
+	error(string.format("Failed to load Cmd UI %s (%s)", Url, table.concat(Failures, " | ")), 0);
+end
+
 if Services.Run:IsStudio() then
 	Screen = Local.Player.PlayerGui:WaitForChild("Screen");
 else
-	Screen = Services.InsertService:LoadLocalAsset("rbxassetid://17078695559");
+	Screen = LoadPublishedUI("rbxassetid://17078695559");
 end
 
 local Cmd, Bar = Screen.Command, Screen.Command.Bar;
